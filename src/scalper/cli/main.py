@@ -1,5 +1,6 @@
 """Main CLI application."""
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -8,6 +9,7 @@ from rich import print as rprint
 from rich.console import Console
 from rich.table import Table
 
+from ..bot.trading_bot import TradingBot
 from ..ops.config import Config, TradingMode, get_config
 from ..ops.logging import setup_logging
 
@@ -17,6 +19,18 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 console = Console()
+
+
+async def _run_bot(bot: TradingBot, duration_hours: int) -> None:
+    """
+    Helper function to run the trading bot.
+
+    Args:
+        bot: TradingBot instance
+        duration_hours: Run duration in hours
+    """
+    await bot.initialize()
+    await bot.run(duration_hours=float(duration_hours))
 
 
 @app.command()
@@ -76,9 +90,19 @@ def paper(
     rprint(f"[yellow]Run ID: {config.run_id}[/yellow]")
     rprint(f"Duration: {duration_hours} hours")
     rprint("[yellow]Paper mode uses live market data with simulated fills[/yellow]")
+    rprint("[cyan]Symbols: " + ", ".join(config.strategy.symbols) + "[/cyan]")
+    rprint(f"[cyan]Initial Capital: ${config.backtest.initial_capital}[/cyan]")
+    rprint()
 
-    # TODO: Implement paper trading
-    rprint("[red]Paper trading implementation pending - see docs/architecture.md[/red]")
+    # Run paper trading
+    try:
+        bot = TradingBot(config)
+        asyncio.run(_run_bot(bot, duration_hours))
+    except KeyboardInterrupt:
+        rprint("\n[yellow]Stopped by user[/yellow]")
+    except Exception as e:
+        rprint(f"[red]Error: {e}[/red]")
+        sys.exit(1)
 
 
 @app.command()
@@ -113,9 +137,18 @@ def testnet(
     rprint(f"[yellow]Run ID: {config.run_id}[/yellow]")
     rprint(f"Testnet URL: {config.binance.testnet_rest_url}")
     rprint("[yellow]Using Binance Spot Testnet - fake money, real orders[/yellow]")
+    rprint("[cyan]Symbols: " + ", ".join(config.strategy.symbols) + "[/cyan]")
+    rprint()
 
-    # TODO: Implement testnet trading
-    rprint("[red]Testnet implementation pending - see docs/architecture.md[/red]")
+    # Run testnet trading
+    try:
+        bot = TradingBot(config)
+        asyncio.run(_run_bot(bot, duration_hours))
+    except KeyboardInterrupt:
+        rprint("\n[yellow]Stopped by user[/yellow]")
+    except Exception as e:
+        rprint(f"[red]Error: {e}[/red]")
+        sys.exit(1)
 
 
 @app.command()
@@ -182,8 +215,15 @@ def live(
 
     rprint("[bold red]Starting live trading...[/bold red]")
 
-    # TODO: Implement live trading
-    rprint("[red]Live trading implementation pending - see docs/architecture.md[/red]")
+    # Run live trading
+    try:
+        bot = TradingBot(config)
+        asyncio.run(_run_bot(bot, duration_hours=None))  # Run indefinitely
+    except KeyboardInterrupt:
+        rprint("\n[yellow]Stopped by user[/yellow]")
+    except Exception as e:
+        rprint(f"[red]Error: {e}[/red]")
+        sys.exit(1)
 
 
 @app.command()

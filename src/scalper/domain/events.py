@@ -70,6 +70,29 @@ class MarketEvent(Event):
     last_quantity: Optional[Decimal] = None
     event_time: Optional[datetime] = None
 
+    # Convenience aliases for compatibility
+    @property
+    def price(self) -> Decimal:
+        """Get price (last price or mid)."""
+        if self.last_price:
+            return self.last_price
+        return self.mid_price or Decimal("0")
+
+    @property
+    def volume(self) -> float:
+        """Get volume (last quantity)."""
+        return float(self.last_quantity or Decimal("0"))
+
+    @property
+    def bid(self) -> Optional[Decimal]:
+        """Alias for bid_price."""
+        return self.bid_price
+
+    @property
+    def ask(self) -> Optional[Decimal]:
+        """Alias for ask_price."""
+        return self.ask_price
+
     @property
     def mid_price(self) -> Optional[Decimal]:
         """Calculate mid price."""
