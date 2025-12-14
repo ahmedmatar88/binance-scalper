@@ -52,7 +52,9 @@ Production-grade Python framework for automated taker scalping on Binance Spot m
 └─────────────────────────────────────────────────────────────┘
 ```
 
-## Quick Start
+## 🚀 Quick Start
+
+**⭐ NEW: Paper trading is now FULLY FUNCTIONAL!** See [QUICK_START.md](QUICK_START.md) for detailed guide.
 
 ### 1. Installation
 
@@ -132,14 +134,25 @@ bot report
 - Minimum 30 trades
 - Positive net P&L after fees
 
-#### B. Paper Trading (Live Data, Simulated Fills)
+#### B. Paper Trading (Live Data, Simulated Fills) ✅ WORKING
 
 ```bash
 # Run paper trading for 24 hours
 bot paper --duration 24
 
+# Run for 1 hour (quick test)
+bot paper --duration 1
+
 # Monitor metrics at http://localhost:8000
 ```
+
+**✅ Paper trading is FULLY FUNCTIONAL!**
+- Connects to live Binance WebSocket
+- Streams real market data (BTC/USDT, ETH/USDT)
+- Generates signals via MicroMomentumStrategy
+- Simulates fills with realistic fees and slippage
+- Tracks positions and P&L
+- Enforces all risk controls
 
 **Requirements to pass paper gate:**
 - Minimum 20 trades
