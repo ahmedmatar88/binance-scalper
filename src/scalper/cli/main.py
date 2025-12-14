@@ -1,0 +1,328 @@
+"""Main CLI application."""
+
+import sys
+from pathlib import Path
+
+import typer
+from rich import print as rprint
+from rich.console import Console
+from rich.table import Table
+
+from ..ops.config import Config, TradingMode, get_config
+from ..ops.logging import setup_logging
+
+app = typer.Typer(
+    name="bot",
+    help="Binance Spot Scalping Framework - Production-Grade Trading Bot",
+    no_args_is_help=True,
+)
+console = Console()
+
+
+@app.command()
+def backtest(
+    config_file: Path = typer.Option(None, "--config", "-c", help="Config file path"),
+    start_date: str = typer.Option(None, "--start", help="Start date (YYYY-MM-DD)"),
+    end_date: str = typer.Option(None, "--end", help="End date (YYYY-MM-DD)"),
+    symbols: str = typer.Option("BTCUSDT,ETHUSDT", "--symbols", help="Comma-separated symbols"),
+) -> None:
+    """
+    Run backtest on historical data.
+
+    Example:
+        bot backtest --start 2024-01-01 --end 2024-01-31
+    """
+    rprint("[bold blue]Starting Backtest Mode[/bold blue]")
+
+    config = get_config()
+    setup_logging(
+        log_level=config.log_level,
+        log_json=config.log_json,
+        log_file=config.log_file,
+        run_id=config.run_id,
+    )
+
+    rprint(f"[yellow]Run ID: {config.run_id}[/yellow]")
+    rprint(f"Symbols: {symbols}")
+    rprint(f"Period: {start_date} to {end_date}")
+
+    # TODO: Implement backtest execution
+    rprint("[red]Backtest implementation pending - see docs/architecture.md[/red]")
+
+
+@app.command()
+def paper(
+    config_file: Path = typer.Option(None, "--config", "-c", help="Config file path"),
+    duration_hours: int = typer.Option(24, "--duration", help="Run duration in hours"),
+) -> None:
+    """
+    Run paper trading (simulated fills on live market data).
+
+    Example:
+        bot paper --duration 48
+    """
+    rprint("[bold green]Starting Paper Trading Mode[/bold green]")
+
+    config = get_config()
+    config.mode = TradingMode.PAPER
+
+    setup_logging(
+        log_level=config.log_level,
+        log_json=config.log_json,
+        log_file=config.log_file,
+        run_id=config.run_id,
+    )
+
+    rprint(f"[yellow]Run ID: {config.run_id}[/yellow]")
+    rprint(f"Duration: {duration_hours} hours")
+    rprint("[yellow]Paper mode uses live market data with simulated fills[/yellow]")
+
+    # TODO: Implement paper trading
+    rprint("[red]Paper trading implementation pending - see docs/architecture.md[/red]")
+
+
+@app.command()
+def testnet(
+    config_file: Path = typer.Option(None, "--config", "-c", help="Config file path"),
+    duration_hours: int = typer.Option(24, "--duration", help="Run duration in hours"),
+) -> None:
+    """
+    Run on Binance Testnet (real orders, fake money).
+
+    Example:
+        bot testnet --duration 12
+    """
+    rprint("[bold yellow]Starting Testnet Mode[/bold yellow]")
+
+    config = get_config()
+    config.mode = TradingMode.TESTNET
+
+    setup_logging(
+        log_level=config.log_level,
+        log_json=config.log_json,
+        log_file=config.log_file,
+        run_id=config.run_id,
+    )
+
+    # Validate API credentials
+    if not config.binance.api_key or not config.binance.api_secret:
+        rprint("[red]ERROR: Testnet requires API credentials[/red]")
+        rprint("Set BINANCE_API_KEY and BINANCE_API_SECRET environment variables")
+        sys.exit(1)
+
+    rprint(f"[yellow]Run ID: {config.run_id}[/yellow]")
+    rprint(f"Testnet URL: {config.binance.testnet_rest_url}")
+    rprint("[yellow]Using Binance Spot Testnet - fake money, real orders[/yellow]")
+
+    # TODO: Implement testnet trading
+    rprint("[red]Testnet implementation pending - see docs/architecture.md[/red]")
+
+
+@app.command()
+def live(
+    config_file: Path = typer.Option(None, "--config", "-c", help="Config file path"),
+    force: bool = typer.Option(False, "--force", help="Skip profitability gate checks"),
+) -> None:
+    """
+    Run LIVE trading (REAL MONEY).
+
+    ⚠️  WARNING: This trades real money on Binance. USE AT YOUR OWN RISK.
+
+    Safety Requirements:
+    1. Set LIVE_TRADING_ENABLED=true
+    2. Set LIVE_ACKNOWLEDGE_RISK=true
+    3. Pass profitability gates (unless --force)
+    4. Valid API credentials
+
+    Example:
+        bot live
+    """
+    rprint("[bold red]⚠️  LIVE TRADING MODE - REAL MONEY ⚠️[/bold red]")
+
+    config = get_config()
+    config.mode = TradingMode.LIVE
+
+    setup_logging(
+        log_level=config.log_level,
+        log_json=config.log_json,
+        log_file=config.log_file,
+        run_id=config.run_id,
+    )
+
+    # Validate live trading safety gates
+    is_valid, errors = config.validate_live_mode()
+    if not is_valid:
+        rprint("[bold red]LIVE TRADING BLOCKED - Safety gates not satisfied:[/bold red]")
+        for error in errors:
+            rprint(f"  ❌ {error}")
+        rprint("\n[yellow]See SECURITY.md for configuration details[/yellow]")
+        sys.exit(1)
+
+    # Check profitability gates (unless forced)
+    if not force:
+        rprint("[yellow]Checking profitability gates...[/yellow]")
+        # TODO: Implement profitability gate checks
+        rprint("[yellow]Profitability gate checks not yet implemented[/yellow]")
+        rprint("[red]Set --force to bypass (NOT RECOMMENDED)[/red]")
+        sys.exit(1)
+
+    rprint(f"[yellow]Run ID: {config.run_id}[/yellow]")
+    rprint(f"Max Daily Loss: ${config.risk.max_daily_loss}")
+    rprint(f"Max Daily Trades: {config.risk.max_daily_trades}")
+    rprint(f"Max Notional/Trade: ${config.risk.max_notional_per_trade}")
+
+    if config.live_micro_size_mode:
+        rprint(f"[yellow]Micro-size mode enabled: ${config.live_micro_notional}/trade[/yellow]")
+
+    # Final confirmation
+    confirm = typer.confirm("\n⚠️  Proceed with LIVE trading (real money)?")
+    if not confirm:
+        rprint("[yellow]Cancelled by user[/yellow]")
+        sys.exit(0)
+
+    rprint("[bold red]Starting live trading...[/bold red]")
+
+    # TODO: Implement live trading
+    rprint("[red]Live trading implementation pending - see docs/architecture.md[/red]")
+
+
+@app.command()
+def report(
+    run_id: str = typer.Option(None, "--run-id", help="Specific run ID to report"),
+    output: Path = typer.Option(None, "--output", "-o", help="Output file path"),
+) -> None:
+    """
+    Generate P&L and performance report.
+
+    Example:
+        bot report --run-id abc123
+        bot report --output report.html
+    """
+    rprint("[bold cyan]Generating Performance Report[/bold cyan]")
+
+    config = get_config()
+
+    if run_id:
+        rprint(f"Run ID: {run_id}")
+
+    # TODO: Implement report generation
+    rprint("[red]Report generation pending - see docs/architecture.md[/red]")
+
+    # Mock report table
+    table = Table(title="Trading Performance Summary")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", style="green")
+
+    table.add_row("Total Trades", "0")
+    table.add_row("Win Rate", "0.0%")
+    table.add_row("Net P&L", "$0.00")
+    table.add_row("Total Fees", "$0.00")
+    table.add_row("Profit Factor", "0.0")
+
+    console.print(table)
+
+
+@app.command()
+def status() -> None:
+    """
+    Show current system status and configuration.
+    """
+    rprint("[bold cyan]System Status[/bold cyan]\n")
+
+    config = get_config()
+
+    # Configuration table
+    config_table = Table(title="Configuration")
+    config_table.add_column("Setting", style="cyan")
+    config_table.add_column("Value", style="yellow")
+
+    config_table.add_row("Mode", config.mode.value)
+    config_table.add_row("Run ID", config.run_id)
+    config_table.add_row("Symbols", ", ".join(config.strategy.symbols))
+    config_table.add_row("Strategy", config.strategy.name)
+
+    console.print(config_table)
+
+    # Risk limits table
+    risk_table = Table(title="Risk Limits")
+    risk_table.add_column("Limit", style="cyan")
+    risk_table.add_column("Value", style="yellow")
+
+    risk_table.add_row("Max Notional/Trade", f"${config.risk.max_notional_per_trade}")
+    risk_table.add_row("Max Daily Trades", str(config.risk.max_daily_trades))
+    risk_table.add_row("Max Daily Loss", f"${config.risk.max_daily_loss}")
+    risk_table.add_row("Max Consecutive Losses", str(config.risk.max_consecutive_losses))
+    risk_table.add_row("Min Expected Edge", f"{config.risk.min_expected_edge_bps} bps")
+
+    console.print(risk_table)
+
+    # Fee configuration
+    rprint(f"\n[cyan]Fee Configuration:[/cyan]")
+    rprint(f"  Taker Fee Rate: {float(config.taker_fee_rate) * 100}%")
+    rprint(f"  BNB Discount: {'Enabled' if config.bnb_discount_enabled else 'Disabled'}")
+    rprint(f"  Round-trip Cost: {config.get_total_roundtrip_fee_bps()} bps")
+
+    # Live trading status
+    if config.mode == TradingMode.LIVE:
+        is_valid, errors = config.validate_live_mode()
+        if is_valid:
+            rprint("\n[bold green]✓ Live trading ENABLED[/bold green]")
+        else:
+            rprint("\n[bold red]✗ Live trading BLOCKED:[/bold red]")
+            for error in errors:
+                rprint(f"  • {error}")
+
+
+@app.command()
+def validate() -> None:
+    """
+    Validate configuration and connectivity.
+
+    Checks:
+    - Configuration validity
+    - API credentials
+    - Exchange connectivity
+    - Symbol filters
+    """
+    rprint("[bold cyan]Validating Configuration[/bold cyan]\n")
+
+    config = get_config()
+
+    # Config validation
+    rprint("[cyan]1. Configuration:[/cyan]")
+    rprint(f"  ✓ Config loaded (mode: {config.mode.value})")
+
+    # Live mode validation
+    if config.mode == TradingMode.LIVE:
+        is_valid, errors = config.validate_live_mode()
+        if is_valid:
+            rprint("  ✓ Live mode safety gates: PASSED")
+        else:
+            rprint("  ✗ Live mode safety gates: FAILED")
+            for error in errors:
+                rprint(f"    • {error}")
+
+    # API credentials
+    rprint("\n[cyan]2. API Credentials:[/cyan]")
+    if config.binance.api_key:
+        masked_key = config.binance.api_key[:8] + "..." + config.binance.api_key[-4:]
+        rprint(f"  ✓ API Key: {masked_key}")
+    else:
+        rprint("  ✗ API Key: Not set")
+
+    if config.binance.api_secret:
+        rprint("  ✓ API Secret: Set")
+    else:
+        rprint("  ✗ API Secret: Not set")
+
+    # TODO: Test connectivity
+    rprint("\n[cyan]3. Exchange Connectivity:[/cyan]")
+    rprint("  ⚠ Connectivity test not yet implemented")
+
+    rprint("\n[cyan]4. Symbol Validation:[/cyan]")
+    rprint(f"  Configured symbols: {', '.join(config.strategy.symbols)}")
+    rprint("  ⚠ Symbol filter validation not yet implemented")
+
+
+if __name__ == "__main__":
+    app()
