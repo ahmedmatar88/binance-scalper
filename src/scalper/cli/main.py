@@ -9,9 +9,14 @@ from rich import print as rprint
 from rich.console import Console
 from rich.table import Table
 
+from ..backtest.engine import BacktestEngine
 from ..bot.trading_bot import TradingBot
+from ..data.downloader import BinanceDataDownloader
+from ..data.storage import DataStorage
+from ..gates.validator import GateValidator
 from ..ops.config import Config, TradingMode, get_config
 from ..ops.logging import setup_logging
+from ..strategy.micro_momentum import MicroMomentumStrategy
 
 app = typer.Typer(
     name="bot",
@@ -31,6 +36,91 @@ async def _run_bot(bot: TradingBot, duration_hours: int) -> None:
     """
     await bot.initialize()
     await bot.run(duration_hours=float(duration_hours))
+
+
+async def _run_backtest(
+    config: Config,
+    symbols: list[str],
+    start_date: Optional[str],
+    end_date: Optional[str],
+) -> None:
+    """
+    Helper function to run backtest.
+
+    Args:
+        config: Configuration
+        symbols: List of symbols
+        start_date: Start date string (YYYY-MM-DD)
+        end_date: End date string (YYYY-MM-DD)
+    """
+    from datetime import datetime
+
+    # Parse dates
+    start_dt = datetime.strptime(start_date, "%Y-%m-%d") if start_date else None
+    end_dt = datetime.strptime(end_date, "%Y-%m-%d") if end_date else None
+
+    # Initialize data storage
+    storage = DataStorage(data_dir=config.backtest.data_dir)
+
+    # Check if data exists, otherwise download
+    data_dict = {}
+    downloader = None
+
+    for symbol in symbols:
+        if storage.data_exists(symbol, interval="1m"):
+            rprint(f"[green]Loading {symbol} data from disk...[/green]")
+            df = storage.load_klines(symbol, interval="1m", start_date=start_dt, end_date=end_dt)
+        else:
+            rprint(f"[yellow]Downloading {symbol} data...[/yellow]")
+            if downloader is None:
+                downloader = BinanceDataDownloader()
+
+            df = await downloader.download_klines(
+                symbol=symbol,
+                interval="1m",
+                start_date=start_dt,
+                end_date=end_dt,
+            )
+
+            # Save for future use
+            storage.save_klines(symbol, df, interval="1m")
+
+        data_dict[symbol] = df
+        rprint(f"[cyan]Loaded {len(df)} klines for {symbol}[/cyan]")
+
+    if downloader:
+        await downloader.close()
+
+    # Create strategy
+    strategy = MicroMomentumStrategy(
+        symbols=symbols,
+        run_id=config.run_id,
+        momentum_threshold=config.strategy.momentum_threshold,
+        volume_spike_threshold=config.strategy.volume_spike_threshold,
+        min_expected_edge_bps=config.risk.min_expected_edge_bps,
+        fee_bps_roundtrip=config.get_total_roundtrip_fee_bps(),
+    )
+
+    # Create backtest engine
+    engine = BacktestEngine(strategy=strategy, config=config)
+
+    # Run backtest
+    rprint("\n[bold cyan]Running backtest...[/bold cyan]")
+    metrics = await engine.run(data=data_dict, start_date=start_dt, end_date=end_dt)
+
+    # Validate against gate
+    gate_validator = GateValidator(config)
+    gate_result = gate_validator.validate_backtest(metrics)
+
+    # Print gate report
+    rprint("\n" + gate_validator.generate_report(backtest_result=gate_result))
+
+    # Return success/failure
+    if not gate_result.passed:
+        rprint("\n[bold red]⚠️  Backtest did not pass profitability gate[/bold red]")
+        sys.exit(1)
+    else:
+        rprint("\n[bold green]✅ Backtest passed profitability gate![/bold green]")
 
 
 @app.command()
@@ -57,11 +147,22 @@ def backtest(
     )
 
     rprint(f"[yellow]Run ID: {config.run_id}[/yellow]")
-    rprint(f"Symbols: {symbols}")
-    rprint(f"Period: {start_date} to {end_date}")
+    symbol_list = [s.strip() for s in symbols.split(",")]
+    rprint(f"Symbols: {', '.join(symbol_list)}")
+    rprint(f"Period: {start_date or 'auto'} to {end_date or 'auto'}")
+    rprint(f"Initial Capital: ${config.backtest.initial_capital}")
+    rprint()
 
-    # TODO: Implement backtest execution
-    rprint("[red]Backtest implementation pending - see docs/architecture.md[/red]")
+    # Run backtest
+    try:
+        asyncio.run(_run_backtest(config, symbol_list, start_date, end_date))
+    except KeyboardInterrupt:
+        rprint("\n[yellow]Stopped by user[/yellow]")
+    except Exception as e:
+        rprint(f"[red]Error: {e}[/red]")
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)
 
 
 @app.command()
