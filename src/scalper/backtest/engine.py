@@ -424,10 +424,10 @@ class BacktestEngine:
             quantity=fill.quantity,
             entry_price=fill.price,
             current_price=fill.price,
-            entry_time=kline["open_time"],
+            opened_at=kline["open_time"],
             strategy_name=intent.metadata.get("strategy", "unknown"),
+            total_fees_paid=fill.fee_amount,
         )
-        self.position.entry_fee = fill.fee_amount
 
         self.bars_in_current_trade = 0
 
@@ -458,18 +458,17 @@ class BacktestEngine:
         else:
             gross_pnl = entry_value - exit_value
 
-        total_fees = self.position.entry_fee + fill.fee_amount
+        total_fees = self.position.total_fees_paid + fill.fee_amount
         net_pnl = gross_pnl - total_fees
 
         # Add exit value to capital
         self.capital += exit_value
 
         # Update position
-        self.position.exit_price = fill.price
-        self.position.exit_time = kline["open_time"]
-        self.position.exit_fee = fill.fee_amount
+        self.position.closed_at = kline["open_time"]
+        self.position.total_fees_paid += fill.fee_amount
         self.position.realized_pnl = net_pnl
-        self.position.is_open = False
+        self.position.quantity = Decimal("0")  # Mark as closed
 
         # Create trade record
         trade = Trade(
@@ -479,14 +478,16 @@ class BacktestEngine:
             quantity=fill.quantity,
             entry_price=self.position.entry_price,
             exit_price=fill.price,
-            entry_time=self.position.entry_time,
+            entry_time=self.position.opened_at,
             exit_time=kline["open_time"],
             gross_pnl=gross_pnl,
             net_pnl=net_pnl,
             fees_paid=total_fees,
-            slippage_cost=slippage_cost,
             strategy_name=self.position.strategy_name,
-            bars_held=self.bars_in_current_trade,
+            metadata={
+                "slippage_cost": float(slippage_cost),
+                "bars_held": self.bars_in_current_trade,
+            },
         )
         self.trades.append(trade)
 
@@ -569,7 +570,7 @@ class BacktestEngine:
         gross_pnl = sum(t.gross_pnl for t in self.trades)
         net_pnl = sum(t.net_pnl for t in self.trades)
         total_fees = sum(t.fees_paid for t in self.trades)
-        total_slippage = sum(t.slippage_cost for t in self.trades)
+        total_slippage = sum(t.metadata.get("slippage_cost", 0.0) for t in self.trades)
 
         # Win rate
         win_rate = len(winning) / len(self.trades) if self.trades else 0.0
@@ -599,7 +600,7 @@ class BacktestEngine:
         calmar = self._calculate_calmar_ratio(max_dd_pct)
 
         # Average bars in trade
-        avg_bars = sum(t.bars_held for t in self.trades) / len(self.trades) if self.trades else 0.0
+        avg_bars = sum(t.metadata.get("bars_held", 0) for t in self.trades) / len(self.trades) if self.trades else 0.0
 
         return BacktestResult(
             run_id=self.run_id,
@@ -749,5 +750,5 @@ class BacktestEngine:
             "gross_pnl": float(trade.gross_pnl),
             "net_pnl": float(trade.net_pnl),
             "fees": float(trade.fees_paid),
-            "bars_held": trade.bars_held,
+            "bars_held": trade.metadata.get("bars_held", 0),
         }

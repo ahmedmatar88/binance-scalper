@@ -62,6 +62,7 @@ def backtest(
     )
     from ..data.storage import DataStorage
     from ..strategy.micro_momentum import MicroMomentumStrategy
+    from ..accounting.fee_model import FeeModel
 
     rprint("[bold blue]Starting Backtest Mode[/bold blue]")
 
@@ -127,11 +128,16 @@ def backtest(
             rprint(f"Found {kline_count:,} klines in database")
 
             # Create strategy
+            fee_model = FeeModel(
+                maker_fee_rate=config.maker_fee_rate,
+                taker_fee_rate=config.taker_fee_rate,
+                bnb_discount_enabled=config.bnb_discount_enabled,
+            )
             strategy = MicroMomentumStrategy(
                 symbol=symbol,
+                config=config.strategy,
+                fee_model=fee_model,
                 max_notional=Decimal(str(config.risk.max_notional_per_trade)),
-                min_edge_bps=config.risk.min_expected_edge_bps,
-                taker_fee_rate=config.taker_fee_rate,
             )
 
             if walk_forward:
@@ -139,11 +145,16 @@ def backtest(
                 rprint("[cyan]Running walk-forward validation...[/cyan]")
 
                 def strategy_factory(symbol: str):
+                    wf_fee_model = FeeModel(
+                        maker_fee_rate=config.maker_fee_rate,
+                        taker_fee_rate=config.taker_fee_rate,
+                        bnb_discount_enabled=config.bnb_discount_enabled,
+                    )
                     return MicroMomentumStrategy(
                         symbol=symbol,
+                        config=config.strategy,
+                        fee_model=wf_fee_model,
                         max_notional=Decimal(str(config.risk.max_notional_per_trade)),
-                        min_edge_bps=config.risk.min_expected_edge_bps,
-                        taker_fee_rate=config.taker_fee_rate,
                     )
 
                 validator = WalkForwardValidator(
