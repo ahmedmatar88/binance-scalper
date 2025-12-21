@@ -18,7 +18,13 @@ Production-grade Python framework for automated taker scalping on Binance Spot m
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                      CLI Interface                          │
-│         backtest | paper | testnet | live | report          │
+│     backtest | paper | testnet | live | download | report   │
+└─────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────┐
+│                State & Reconciliation                       │
+│        StateStore (SQLite) │ StateReconciler                │
 └─────────────────────────────────────────────────────────────┘
                               │
                               ▼
@@ -119,9 +125,14 @@ bot status
 #### A. Backtest (Historical Simulation)
 
 ```bash
-# Download historical data first (TODO: implement downloader)
+# Download historical data first
+bot download --symbol BTCUSDT --interval 1m --days 30
+
 # Then run backtest
-bot backtest --start 2024-01-01 --end 2024-01-31
+bot backtest --symbol BTCUSDT --start 2024-01-01 --end 2024-01-31
+
+# Run with walk-forward validation
+bot backtest --symbol BTCUSDT --walk-forward --folds 5
 
 # Review results
 bot report
@@ -156,6 +167,39 @@ bot testnet --duration 12
 ```
 
 **Purpose:** Validate order lifecycle, reconciliation, edge cases
+
+## State Persistence & Recovery
+
+The framework uses SQLite for persistent state management, enabling crash recovery and audit trails.
+
+### State Store Features
+
+- **Session Management**: Track trading sessions with start/end times and status
+- **Order Lifecycle**: Full order state persistence with status updates
+- **Fill Tracking**: Store all execution reports with timestamps
+- **Position Management**: Track open/closed positions with entry/exit details
+- **Trade Records**: Complete trade history with P&L calculations
+- **Risk State Snapshots**: Periodic risk state persistence
+- **Audit Logging**: Full audit trail for compliance and debugging
+
+### Reconciliation on Restart
+
+On startup, the framework reconciles local state with exchange:
+
+```bash
+# Automatic reconciliation happens on any bot command
+# To manually check state:
+bot status
+
+# Recovery from previous session
+bot paper --recover  # Resume from last session state
+```
+
+**Reconciliation checks:**
+- Syncs order statuses with exchange
+- Verifies position sizes match exchange balances
+- Detects and optionally closes stale positions
+- Validates account balance consistency
 
 #### D. Live Trading (REAL MONEY - USE WITH EXTREME CAUTION)
 
@@ -314,13 +358,14 @@ binance-scalper/
 │   ├── strategy/        # Signal generation
 │   ├── risk/            # Pre-trade checks, kill switches
 │   ├── accounting/      # Fee model, P&L tracking
-│   ├── backtest/        # Simulation engine
-│   ├── data/            # Data downloader, storage
-│   ├── ops/             # Config, logging, metrics
+│   ├── backtest/        # Simulation engine, validation, metrics
+│   ├── data/            # Data downloader, storage (SQLite/CSV)
+│   ├── ops/             # Config, logging, metrics, state store
 │   └── cli/             # CLI commands
 ├── tests/
-│   ├── unit/
-│   └── integration/
+│   ├── unit/            # Unit tests for all components
+│   ├── e2e/             # End-to-end testnet integration tests
+│   └── integration/     # Integration tests
 ├── docs/
 │   ├── architecture.md
 │   ├── trading_lifecycle.md
@@ -331,6 +376,43 @@ binance-scalper/
 ├── pyproject.toml
 ├── README.md
 └── SECURITY.md
+```
+
+## Testing
+
+### Unit Tests
+
+```bash
+# Run all unit tests
+pytest tests/unit/ -v
+
+# Run specific test module
+pytest tests/unit/test_backtest.py -v
+pytest tests/unit/test_state_store.py -v
+```
+
+### End-to-End Tests (Testnet)
+
+```bash
+# Run E2E tests against Binance testnet
+# Requires BINANCE_API_KEY and BINANCE_API_SECRET set for testnet
+pytest tests/e2e/ -v --testnet
+
+# Run full trading cycle test
+pytest tests/e2e/test_testnet.py::TestFullTradingCycle -v
+```
+
+### Walk-Forward Validation
+
+```bash
+# Validate strategy robustness with out-of-sample testing
+bot backtest --symbol BTCUSDT --walk-forward --folds 5
+
+# The profitability gate checks:
+# - Profit factor >= 1.5
+# - Win rate >= 40%
+# - Sharpe ratio >= 0.5
+# - Max drawdown <= 15%
 ```
 
 ## FAQ
