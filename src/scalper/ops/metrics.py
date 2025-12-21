@@ -308,6 +308,39 @@ class Metrics:
             if "429" in error or "418" in error:
                 self.api_rate_limit_hits.inc()
 
+    def record_order_event(
+        self,
+        symbol: str,
+        side: str,
+        event: str,
+    ) -> None:
+        """Record order lifecycle event."""
+        if not self.enabled:
+            return
+
+        if event == "submitted":
+            self.orders_submitted.labels(symbol=symbol, side=side, order_type="MARKET").inc()
+        elif event == "filled":
+            self.orders_filled.labels(symbol=symbol, side=side).inc()
+        elif event == "rejected":
+            self.orders_rejected.labels(symbol=symbol, reason="api_error").inc()
+        elif event == "cancelled":
+            self.orders_canceled.labels(symbol=symbol, reason="user").inc()
+
+    def record_fill(
+        self,
+        symbol: str,
+        side: str,
+        quantity: float,
+        price: float,
+        fee: float,
+    ) -> None:
+        """Record fill execution."""
+        if not self.enabled:
+            return
+
+        self.orders_filled.labels(symbol=symbol, side=side).inc()
+
 
 # Global metrics instance
 _metrics = None
