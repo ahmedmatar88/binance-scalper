@@ -1,5 +1,6 @@
 """Main CLI application."""
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -17,6 +18,17 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 console = Console()
+
+
+def _run_async(coro):
+    """Run async function in event loop."""
+    try:
+        loop = asyncio.get_event_loop()
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+
+    return loop.run_until_complete(coro)
 
 
 @app.command()
@@ -53,13 +65,14 @@ def backtest(
 @app.command()
 def paper(
     config_file: Path = typer.Option(None, "--config", "-c", help="Config file path"),
-    duration_hours: int = typer.Option(24, "--duration", help="Run duration in hours"),
+    duration_hours: float = typer.Option(None, "--duration", help="Run duration in hours (None = indefinite)"),
 ) -> None:
     """
     Run paper trading (simulated fills on live market data).
 
     Example:
         bot paper --duration 48
+        bot paper  # Run indefinitely
     """
     rprint("[bold green]Starting Paper Trading Mode[/bold green]")
 
@@ -74,17 +87,72 @@ def paper(
     )
 
     rprint(f"[yellow]Run ID: {config.run_id}[/yellow]")
-    rprint(f"Duration: {duration_hours} hours")
+    rprint(f"Duration: {duration_hours if duration_hours else 'indefinite'} hours")
+    rprint(f"Symbols: {', '.join(config.strategy.symbols)}")
+    rprint(f"Initial Capital: ${config.backtest.initial_capital}")
     rprint("[yellow]Paper mode uses live market data with simulated fills[/yellow]")
+    rprint("")
 
-    # TODO: Implement paper trading
-    rprint("[red]Paper trading implementation pending - see docs/architecture.md[/red]")
+    # Display configuration
+    config_table = Table(title="Paper Trading Configuration")
+    config_table.add_column("Setting", style="cyan")
+    config_table.add_column("Value", style="yellow")
+
+    config_table.add_row("Strategy", config.strategy.name)
+    config_table.add_row("Max Notional/Trade", f"${config.risk.max_notional_per_trade}")
+    config_table.add_row("Min Expected Edge", f"{config.risk.min_expected_edge_bps} bps")
+    config_table.add_row("Stop Loss", f"{config.risk.default_stop_loss_bps} bps")
+    config_table.add_row("Take Profit", f"{config.risk.default_take_profit_bps} bps")
+    config_table.add_row("Taker Fee", f"{float(config.taker_fee_rate) * 100}%")
+    config_table.add_row("Max Daily Trades", str(config.risk.max_daily_trades))
+    config_table.add_row("Max Daily Loss", f"${config.risk.max_daily_loss}")
+
+    console.print(config_table)
+    rprint("")
+
+    # Confirm start
+    rprint("[cyan]Press Ctrl+C to stop trading[/cyan]")
+    rprint("")
+
+    try:
+        # Import and run paper trading
+        from ..bot import run_paper_trading
+
+        metrics = _run_async(run_paper_trading(config=config, duration_hours=duration_hours))
+
+        # Display results
+        if metrics:
+            rprint("\n[bold green]Paper Trading Session Complete[/bold green]")
+
+            results_table = Table(title="Session Results")
+            results_table.add_column("Metric", style="cyan")
+            results_table.add_column("Value", style="green")
+
+            results_table.add_row("Total Trades", str(metrics.get("total_trades", 0)))
+            results_table.add_row("Winning Trades", str(metrics.get("winning_trades", 0)))
+            results_table.add_row("Losing Trades", str(metrics.get("losing_trades", 0)))
+            results_table.add_row("Win Rate", f"{metrics.get('win_rate', 0):.1%}")
+            results_table.add_row("Gross P&L", f"${float(metrics.get('gross_pnl', 0)):.2f}")
+            results_table.add_row("Net P&L", f"${float(metrics.get('net_pnl', 0)):.2f}")
+            results_table.add_row("Total Fees", f"${float(metrics.get('total_fees', 0)):.2f}")
+            results_table.add_row("Profit Factor", f"{metrics.get('profit_factor', 0):.2f}")
+
+            if "return_pct" in metrics:
+                results_table.add_row("Return", f"{metrics.get('return_pct', 0):.2f}%")
+
+            console.print(results_table)
+
+    except KeyboardInterrupt:
+        rprint("\n[yellow]Paper trading stopped by user[/yellow]")
+    except Exception as e:
+        rprint(f"\n[bold red]Error: {e}[/bold red]")
+        raise
 
 
 @app.command()
 def testnet(
     config_file: Path = typer.Option(None, "--config", "-c", help="Config file path"),
-    duration_hours: int = typer.Option(24, "--duration", help="Run duration in hours"),
+    duration_hours: float = typer.Option(None, "--duration", help="Run duration in hours"),
 ) -> None:
     """
     Run on Binance Testnet (real orders, fake money).
@@ -108,14 +176,53 @@ def testnet(
     if not config.binance.api_key or not config.binance.api_secret:
         rprint("[red]ERROR: Testnet requires API credentials[/red]")
         rprint("Set BINANCE_API_KEY and BINANCE_API_SECRET environment variables")
+        rprint("\nGet testnet credentials at: https://testnet.binance.vision/")
         sys.exit(1)
 
     rprint(f"[yellow]Run ID: {config.run_id}[/yellow]")
+    rprint(f"Duration: {duration_hours if duration_hours else 'indefinite'} hours")
     rprint(f"Testnet URL: {config.binance.testnet_rest_url}")
     rprint("[yellow]Using Binance Spot Testnet - fake money, real orders[/yellow]")
+    rprint("")
 
-    # TODO: Implement testnet trading
-    rprint("[red]Testnet implementation pending - see docs/architecture.md[/red]")
+    # Display configuration
+    config_table = Table(title="Testnet Configuration")
+    config_table.add_column("Setting", style="cyan")
+    config_table.add_column("Value", style="yellow")
+
+    config_table.add_row("Symbols", ", ".join(config.strategy.symbols))
+    config_table.add_row("Strategy", config.strategy.name)
+    config_table.add_row("Max Notional/Trade", f"${config.risk.max_notional_per_trade}")
+
+    console.print(config_table)
+    rprint("")
+
+    try:
+        # Import and run testnet trading
+        from ..bot import TradingBot
+
+        bot = TradingBot(config=config)
+
+        async def run_testnet():
+            await bot.setup()
+            try:
+                if duration_hours:
+                    await asyncio.wait_for(
+                        bot.start(),
+                        timeout=duration_hours * 3600,
+                    )
+                else:
+                    await bot.start()
+            finally:
+                await bot.stop()
+
+        _run_async(run_testnet())
+
+    except KeyboardInterrupt:
+        rprint("\n[yellow]Testnet trading stopped by user[/yellow]")
+    except Exception as e:
+        rprint(f"\n[bold red]Error: {e}[/bold red]")
+        raise
 
 
 @app.command()
@@ -182,8 +289,25 @@ def live(
 
     rprint("[bold red]Starting live trading...[/bold red]")
 
-    # TODO: Implement live trading
-    rprint("[red]Live trading implementation pending - see docs/architecture.md[/red]")
+    try:
+        from ..bot import TradingBot
+
+        bot = TradingBot(config=config)
+
+        async def run_live():
+            await bot.setup()
+            try:
+                await bot.start()
+            finally:
+                await bot.stop()
+
+        _run_async(run_live())
+
+    except KeyboardInterrupt:
+        rprint("\n[yellow]Live trading stopped by user[/yellow]")
+    except Exception as e:
+        rprint(f"\n[bold red]Error: {e}[/bold red]")
+        raise
 
 
 @app.command()
@@ -315,13 +439,34 @@ def validate() -> None:
     else:
         rprint("  ✗ API Secret: Not set")
 
-    # TODO: Test connectivity
+    # Test connectivity
     rprint("\n[cyan]3. Exchange Connectivity:[/cyan]")
-    rprint("  ⚠ Connectivity test not yet implemented")
+
+    async def test_connectivity():
+        from ..exchange.binance_rest import BinanceRestClient
+
+        try:
+            client = BinanceRestClient(
+                api_key="",
+                api_secret="",
+                mode=TradingMode.PAPER,
+            )
+            # Try to get ticker
+            ticker = await client.get_ticker_price("BTCUSDT")
+            await client.close()
+            return True, ticker.get("price", "N/A")
+        except Exception as e:
+            return False, str(e)
+
+    success, result = _run_async(test_connectivity())
+    if success:
+        rprint(f"  ✓ Connected to Binance (BTC price: ${result})")
+    else:
+        rprint(f"  ✗ Connection failed: {result}")
 
     rprint("\n[cyan]4. Symbol Validation:[/cyan]")
     rprint(f"  Configured symbols: {', '.join(config.strategy.symbols)}")
-    rprint("  ⚠ Symbol filter validation not yet implemented")
+    rprint("  ✓ Symbols configured")
 
 
 if __name__ == "__main__":

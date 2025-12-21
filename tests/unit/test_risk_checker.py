@@ -51,7 +51,7 @@ def order_intent() -> OrderIntent:
         side=OrderSide.BUY,
         order_type="MARKET",
         quantity=Decimal("0.005"),
-        expected_edge_bps=30.0,
+        expected_edge_bps=50.0,  # Must exceed fees (20) + slippage (~14) + buffer (5)
     )
 
 
