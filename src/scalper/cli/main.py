@@ -36,14 +36,33 @@ def backtest(
     config_file: Path = typer.Option(None, "--config", "-c", help="Config file path"),
     start_date: str = typer.Option(None, "--start", help="Start date (YYYY-MM-DD)"),
     end_date: str = typer.Option(None, "--end", help="End date (YYYY-MM-DD)"),
-    symbols: str = typer.Option("BTCUSDT,ETHUSDT", "--symbols", help="Comma-separated symbols"),
+    symbols: str = typer.Option("BTCUSDT", "--symbols", help="Comma-separated symbols"),
+    interval: str = typer.Option("1m", "--interval", "-i", help="Kline interval (1m, 5m, 15m, etc.)"),
+    initial_capital: float = typer.Option(10000.0, "--capital", help="Initial capital"),
+    walk_forward: bool = typer.Option(False, "--walk-forward", "-w", help="Run walk-forward validation"),
+    validate_gate: bool = typer.Option(True, "--validate", help="Run profitability gate validation"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
 ) -> None:
     """
     Run backtest on historical data.
 
-    Example:
+    Examples:
         bot backtest --start 2024-01-01 --end 2024-01-31
+        bot backtest --symbols BTCUSDT,ETHUSDT --walk-forward
+        bot backtest --capital 5000 --interval 5m
     """
+    from datetime import datetime
+    from decimal import Decimal
+
+    from ..backtest import (
+        BacktestConfig,
+        BacktestEngine,
+        ProfitabilityGate,
+        WalkForwardValidator,
+    )
+    from ..data.storage import DataStorage
+    from ..strategy.micro_momentum import MicroMomentumStrategy
+
     rprint("[bold blue]Starting Backtest Mode[/bold blue]")
 
     config = get_config()
@@ -56,10 +75,178 @@ def backtest(
 
     rprint(f"[yellow]Run ID: {config.run_id}[/yellow]")
     rprint(f"Symbols: {symbols}")
+    rprint(f"Interval: {interval}")
     rprint(f"Period: {start_date} to {end_date}")
+    rprint(f"Initial Capital: ${initial_capital:,.2f}")
+    rprint("")
 
-    # TODO: Implement backtest execution
-    rprint("[red]Backtest implementation pending - see docs/architecture.md[/red]")
+    # Parse dates
+    if not start_date or not end_date:
+        rprint("[red]Error: --start and --end dates are required[/red]")
+        rprint("Example: bot backtest --start 2024-01-01 --end 2024-01-31")
+        sys.exit(1)
+
+    try:
+        start_dt = datetime.strptime(start_date, "%Y-%m-%d")
+        end_dt = datetime.strptime(end_date, "%Y-%m-%d")
+    except ValueError as e:
+        rprint(f"[red]Error parsing dates: {e}[/red]")
+        rprint("Use format: YYYY-MM-DD")
+        sys.exit(1)
+
+    symbol_list = [s.strip().upper() for s in symbols.split(",")]
+
+    # Create backtest config
+    bt_config = BacktestConfig(
+        initial_capital=Decimal(str(initial_capital)),
+        max_position_size=Decimal(str(config.risk.max_notional_per_trade)),
+        maker_fee_rate=config.maker_fee_rate,
+        taker_fee_rate=config.taker_fee_rate,
+        bnb_discount_enabled=config.bnb_discount_enabled,
+        max_daily_loss=Decimal(str(config.risk.max_daily_loss)),
+        max_daily_trades=config.risk.max_daily_trades,
+        max_consecutive_losses=config.risk.max_consecutive_losses,
+        verbose=verbose,
+    )
+
+    data_storage = DataStorage()
+
+    async def run_backtest():
+        all_results = []
+
+        for symbol in symbol_list:
+            rprint(f"\n[cyan]Running backtest for {symbol}...[/cyan]")
+
+            # Check if data exists
+            kline_count = data_storage.count_klines(symbol, interval)
+            if kline_count == 0:
+                rprint(f"[yellow]No data found for {symbol} {interval}[/yellow]")
+                rprint(f"Download data first with: bot download --symbol {symbol} --interval {interval}")
+                continue
+
+            rprint(f"Found {kline_count:,} klines in database")
+
+            # Create strategy
+            strategy = MicroMomentumStrategy(
+                symbol=symbol,
+                max_notional=Decimal(str(config.risk.max_notional_per_trade)),
+                min_edge_bps=config.risk.min_expected_edge_bps,
+                taker_fee_rate=config.taker_fee_rate,
+            )
+
+            if walk_forward:
+                # Walk-forward validation
+                rprint("[cyan]Running walk-forward validation...[/cyan]")
+
+                def strategy_factory(symbol: str):
+                    return MicroMomentumStrategy(
+                        symbol=symbol,
+                        max_notional=Decimal(str(config.risk.max_notional_per_trade)),
+                        min_edge_bps=config.risk.min_expected_edge_bps,
+                        taker_fee_rate=config.taker_fee_rate,
+                    )
+
+                validator = WalkForwardValidator(
+                    strategy_factory=strategy_factory,
+                    backtest_config=bt_config,
+                    data_storage=data_storage,
+                )
+
+                wf_result = await validator.validate(
+                    symbol=symbol,
+                    interval=interval,
+                    start_time=start_dt,
+                    end_time=end_dt,
+                    num_windows=5,
+                    train_ratio=0.7,
+                )
+
+                # Display walk-forward results
+                wf_table = Table(title=f"Walk-Forward Results: {symbol}")
+                wf_table.add_column("Metric", style="cyan")
+                wf_table.add_column("Value", style="green")
+
+                wf_table.add_row("Windows", f"{wf_result.successful_windows}/{wf_result.total_windows}")
+                wf_table.add_row("Robustness Score", f"{wf_result.robustness_score:.1f}/100")
+                wf_table.add_row("P&L Consistency", f"{wf_result.pnl_consistency:.1f}%")
+                wf_table.add_row("Efficiency Ratio", f"{wf_result.efficiency_ratio:.1f}%")
+                wf_table.add_row("Combined Net P&L", f"${float(wf_result.combined_net_pnl):.2f}")
+                wf_table.add_row("Combined Trades", str(wf_result.combined_trades))
+                wf_table.add_row("Combined Win Rate", f"{wf_result.combined_win_rate:.1%}")
+
+                console.print(wf_table)
+
+                if validate_gate:
+                    gate = ProfitabilityGate()
+                    gate_result = gate.check_walk_forward(wf_result)
+                    rprint(f"\n{'[green]✓ PASSED' if gate_result.passed else '[red]✗ FAILED'} Profitability Gate[/]")
+
+            else:
+                # Standard backtest
+                engine = BacktestEngine(
+                    strategy=strategy,
+                    config=bt_config,
+                    data_storage=data_storage,
+                )
+
+                result = await engine.run(
+                    symbol=symbol,
+                    interval=interval,
+                    start_time=start_dt,
+                    end_time=end_dt,
+                )
+
+                all_results.append(result)
+
+                # Display results table
+                results_table = Table(title=f"Backtest Results: {symbol}")
+                results_table.add_column("Metric", style="cyan")
+                results_table.add_column("Value", style="green")
+
+                results_table.add_row("Total Trades", str(result.total_trades))
+                results_table.add_row("Winning Trades", str(result.winning_trades))
+                results_table.add_row("Losing Trades", str(result.losing_trades))
+                results_table.add_row("Win Rate", f"{result.win_rate:.1%}")
+                results_table.add_row("Profit Factor", f"{result.profit_factor:.2f}")
+                results_table.add_row("", "")
+                results_table.add_row("Gross P&L", f"${float(result.gross_pnl):.2f}")
+                results_table.add_row("Net P&L", f"${float(result.net_pnl):.2f}")
+                results_table.add_row("Total Fees", f"${float(result.total_fees):.2f}")
+                results_table.add_row("Return", f"{result.return_pct():.2f}%")
+                results_table.add_row("", "")
+                results_table.add_row("Sharpe Ratio", f"{result.sharpe_ratio:.2f}")
+                results_table.add_row("Sortino Ratio", f"{result.sortino_ratio:.2f}")
+                results_table.add_row("Max Drawdown", f"{result.max_drawdown_pct:.2f}%")
+                results_table.add_row("", "")
+                results_table.add_row("Avg Bars/Trade", f"{result.avg_bars_in_trade:.1f}")
+                results_table.add_row("Max Consec. Wins", str(result.max_consecutive_wins))
+                results_table.add_row("Max Consec. Losses", str(result.max_consecutive_losses))
+
+                console.print(results_table)
+
+                # Profitability gate validation
+                if validate_gate:
+                    gate = ProfitabilityGate()
+                    gate_result = gate.check_backtest(result)
+                    rprint(f"\n{'[green]✓ PASSED' if gate_result.passed else '[red]✗ FAILED'} Profitability Gate[/]")
+
+                    if not gate_result.passed:
+                        for failure in gate_result.critical_failures:
+                            check = next((c for c in gate_result.checks if c.name == failure), None)
+                            if check:
+                                rprint(f"  [red]✗ {check.message}: {check.actual_value} (required: {check.threshold})[/red]")
+
+        return all_results
+
+    try:
+        results = _run_async(run_backtest())
+        rprint(f"\n[bold blue]Backtest complete for {len(results)} symbol(s)[/bold blue]")
+    except Exception as e:
+        rprint(f"\n[bold red]Backtest error: {e}[/bold red]")
+        if verbose:
+            import traceback
+            traceback.print_exc()
+        sys.exit(1)
 
 
 @app.command()
@@ -344,6 +531,92 @@ def report(
     table.add_row("Profit Factor", "0.0")
 
     console.print(table)
+
+
+@app.command()
+def download(
+    symbol: str = typer.Option("BTCUSDT", "--symbol", "-s", help="Trading symbol"),
+    interval: str = typer.Option("1m", "--interval", "-i", help="Kline interval (1m, 5m, 15m, etc.)"),
+    start_date: str = typer.Option(None, "--start", help="Start date (YYYY-MM-DD)"),
+    end_date: str = typer.Option(None, "--end", help="End date (YYYY-MM-DD)"),
+    days: int = typer.Option(30, "--days", "-d", help="Number of days to download (if no dates specified)"),
+) -> None:
+    """
+    Download historical data from Binance.
+
+    Examples:
+        bot download --symbol BTCUSDT --days 30
+        bot download --symbol ETHUSDT --start 2024-01-01 --end 2024-01-31
+    """
+    from datetime import datetime, timedelta
+
+    from ..data.downloader import DataDownloader
+    from ..data.storage import DataStorage
+
+    rprint("[bold cyan]Downloading Historical Data[/bold cyan]")
+    rprint(f"Symbol: {symbol}")
+    rprint(f"Interval: {interval}")
+
+    # Parse dates or use days
+    if start_date and end_date:
+        try:
+            start_dt = datetime.strptime(start_date, "%Y-%m-%d")
+            end_dt = datetime.strptime(end_date, "%Y-%m-%d")
+        except ValueError as e:
+            rprint(f"[red]Error parsing dates: {e}[/red]")
+            sys.exit(1)
+    else:
+        end_dt = datetime.utcnow()
+        start_dt = end_dt - timedelta(days=days)
+
+    rprint(f"Period: {start_dt.strftime('%Y-%m-%d')} to {end_dt.strftime('%Y-%m-%d')}")
+    rprint("")
+
+    async def do_download():
+        downloader = DataDownloader()
+        storage = DataStorage()
+
+        try:
+            rprint("[cyan]Fetching klines from Binance...[/cyan]")
+
+            klines = await downloader.download_klines(
+                symbol=symbol.upper(),
+                interval=interval,
+                start_time=start_dt,
+                end_time=end_dt,
+            )
+
+            if not klines:
+                rprint("[yellow]No klines received[/yellow]")
+                return
+
+            rprint(f"Downloaded {len(klines):,} klines")
+
+            # Store in database
+            rprint("[cyan]Storing in database...[/cyan]")
+            stored = storage.store_klines(klines)
+            rprint(f"Stored {stored:,} klines in database")
+
+            # Show data range
+            data_range = storage.get_data_range(symbol.upper(), interval)
+            if data_range[0]:
+                rprint(f"\n[green]Available data range:[/green]")
+                rprint(f"  Start: {data_range[0].strftime('%Y-%m-%d %H:%M')}")
+                rprint(f"  End:   {data_range[1].strftime('%Y-%m-%d %H:%M')}")
+
+            total = storage.count_klines(symbol.upper(), interval)
+            rprint(f"  Total klines: {total:,}")
+
+        finally:
+            await downloader.close()
+            storage.close()
+
+    try:
+        _run_async(do_download())
+        rprint("\n[bold green]Download complete![/bold green]")
+    except Exception as e:
+        rprint(f"\n[bold red]Download error: {e}[/bold red]")
+        sys.exit(1)
 
 
 @app.command()
